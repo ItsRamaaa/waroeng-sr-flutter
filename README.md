@@ -1,4 +1,4 @@
-# Waroeng SR · Sedoeloer Rejeki (`waroeng_sr_flutter`)
+# Waroeng SR · Sedoeloer Rejeki 
 
 Aplikasi Flutter multi-platform untuk **Waroeng SR (Sedoeloer Rejeki)** — kuliner khas Baturraden/Purwokerto dengan spesialisasi tengkleng tanpa santan, minyak, dan pengawet (100% halal), paket panggang & hantaran, reservasi meja, pelacakan pesanan, informasi wisata sekitar, serta kontak & lokasi resto.
 
