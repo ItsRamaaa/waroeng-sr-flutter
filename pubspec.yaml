@@ -1,21 +1,33 @@
 name: waroeng_sr_flutter
-description: Aplikasi mobile pelanggan Waroeng SR (Sedoeloer Rejeki).
+description: "Waroeng SR"
 publish_to: 'none'
 version: 1.0.0+1
 
 environment:
-  sdk: '>=3.3.0 <4.0.0'
+  sdk: ^3.5.0
 
 dependencies:
   flutter:
     sdk: flutter
   provider: ^6.1.5+1
   cupertino_icons: ^1.0.8
+  url_launcher: ^6.3.3
+  file_picker: ^13.4.1
+  flutter_map: ^7.0.2
+  latlong2: ^0.9.1
 
 dev_dependencies:
   flutter_test:
     sdk: flutter
   flutter_lints: ^4.0.0
+  flutter_launcher_icons: ^0.14.2
+
+flutter_launcher_icons:
+  android: true
+  ios: true
+  web:
+    enable: true
+  image_path: "assets/logo/logo.jpeg"
 
 flutter:
   uses-material-design: true

@@ -1,7 +1,11 @@
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../models/store_models.dart';
 import '../providers/store_provider.dart';
+import '../widgets/keranjang_receipt_view.dart';
+
+const String _kQrisAssetPath = 'assets/qris/qris.jpeg';
 
 const Map<String, String> _kCartAssetByKeyword = {
   'tengkleng': 'assets/menu/tengkleng-kambing.jpg',
@@ -27,11 +31,13 @@ const Map<String, String> _kCartAssetByKeyword = {
 class CartPage extends StatefulWidget {
   final VoidCallback? onBrowseMenu;
   final VoidCallback? onOpenReservation;
+  final VoidCallback? onCheckOrderStatus;
 
   const CartPage({
     super.key,
     this.onBrowseMenu,
     this.onOpenReservation,
+    this.onCheckOrderStatus,
   });
 
   @override
@@ -39,14 +45,14 @@ class CartPage extends StatefulWidget {
 }
 
 class _CartPageState extends State<CartPage> {
-  static const Color _bgPaper = Color(0xFFFBF8F1);
+  static const Color _bgPaper = Color(0xFFF6F7F4);
   static const Color _cardSurface = Color(0xFFFFFFFF);
   static const Color _deepForest = Color(0xFF14452F);
-  static const Color _warmTerracotta = Color(0xFFB83227);
-  static const Color _creamTint = Color(0xFFF3ECE0);
-  static const Color _borderWarm = Color(0xFFE5DEC9);
-  static const Color _inkDark = Color(0xFF1D241F);
-  static const Color _inkMuted = Color(0xFF5D6B62);
+  static const Color _warmTerracotta = Color(0xFFD32F2F);
+  static const Color _creamTint = Color(0xFFE8F2EC);
+  static const Color _borderWarm = Color(0xFFE2EBE5);
+  static const Color _inkDark = Color(0xFF142D21);
+  static const Color _inkMuted = Color(0xFF4B6B5B);
 
   OrderType _orderType = OrderType.makanTempat;
   PayMethod _payment = PayMethod.kasir;
@@ -55,7 +61,14 @@ class _CartPageState extends State<CartPage> {
   int _people = 2;
   String _tableNo = '';
   String _note = '';
-  bool _qrisProofConfirmed = false;
+  String? _qrisProofFileName;
+  SubmittedCartReceipt? _receipt;
+
+  // Peringatan inline per field
+  String? _nameError;
+  String? _phoneError;
+  String? _timeError;
+  String? _qrisError;
 
   final _nameCtrl = TextEditingController();
   final _phoneCtrl = TextEditingController();
@@ -86,6 +99,82 @@ class _CartPageState extends State<CartPage> {
     _tableCtrl.dispose();
     _noteCtrl.dispose();
     super.dispose();
+  }
+
+  void _clearFieldErrors() {
+    _nameError = null;
+    _phoneError = null;
+    _timeError = null;
+    _qrisError = null;
+  }
+
+  bool _isJamDalamBukaValid(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return true;
+    final match = RegExp(r'^(\d{1,2})[:.](\d{2})$').firstMatch(trimmed);
+    if (match == null) return false;
+    final hour = int.tryParse(match.group(1)!);
+    final minute = int.tryParse(match.group(2)!);
+    if (hour == null || minute == null) return false;
+    if (hour < 0 || hour > 23 || minute < 0 || minute > 59) return false;
+
+    final totalMinutes = hour * 60 + minute;
+    const minMinutes = 9 * 60; // 09.00
+    const maxMinutes = 20 * 60; // 20.00
+    return totalMinutes >= minMinutes && totalMinutes <= maxMinutes;
+  }
+
+  Future<void> _pickQrisProofFile() async {
+    final files = await FilePicker.pickFiles(
+      type: FileType.image,
+    );
+    if (files.isNotEmpty && mounted) {
+      setState(() {
+        _qrisProofFileName = files.first.name;
+        _qrisError = null;
+      });
+    }
+  }
+
+  Widget _buildFieldError(String? error) {
+    if (error == null || error.isEmpty) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.only(top: 5),
+      child: Text(
+        error,
+        style: const TextStyle(
+          fontFamily: 'Georgia',
+          fontSize: 12,
+          fontWeight: FontWeight.w700,
+          color: _warmTerracotta,
+          height: 1.35,
+        ),
+      ),
+    );
+  }
+
+  Widget _buildPriceText(
+    String formattedPrice, {
+    double fontSize = 14,
+    FontWeight fontWeight = FontWeight.w800,
+    Color color = _deepForest,
+    String? fontFamily,
+    double letterSpacing = 0.2,
+    int maxLines = 1,
+  }) {
+    return Text(
+      formattedPrice,
+      maxLines: maxLines,
+      overflow: TextOverflow.ellipsis,
+      style: TextStyle(
+        fontFamily: fontFamily,
+        fontSize: fontSize,
+        fontWeight: fontWeight,
+        color: color,
+        letterSpacing: letterSpacing,
+        fontFeatures: const [FontFeature.tabularFigures()],
+      ),
+    );
   }
 
   String _resolveMenuAsset(MenuItemModel item) {
@@ -120,11 +209,11 @@ class _CartPageState extends State<CartPage> {
       hintStyle: const TextStyle(
         fontFamily: 'Georgia',
         fontSize: 12.5,
-        color: Color(0xFF8B968E),
+        color: Color(0xFF6B8578),
       ),
       prefixIcon: icon == null ? null : Icon(icon, size: 18, color: _inkMuted),
       filled: true,
-      fillColor: _bgPaper,
+      fillColor: const Color(0xFFFAFBF9),
       isDense: true,
       contentPadding: const EdgeInsets.symmetric(horizontal: 13, vertical: 12),
       border: OutlineInputBorder(
@@ -158,6 +247,8 @@ class _CartPageState extends State<CartPage> {
   }
 
   void _submitOrder(StoreProvider store) {
+    _clearFieldErrors();
+
     final items = store.cartItems;
     if (items.isEmpty) {
       _snack('Keranjang masih kosong.', isError: true);
@@ -166,15 +257,46 @@ class _CartPageState extends State<CartPage> {
 
     final name = _nameCtrl.text.trim();
     final phone = _phoneCtrl.text.trim();
-    if (name.isEmpty || phone.isEmpty) {
-      _snack('Isi nama dan nomor WhatsApp.', isError: true);
+    final needsTimeCheck =
+        _orderType == OrderType.makanTempat || !_pickupAsap;
+    final hasBukti =
+        _qrisProofFileName != null && _qrisProofFileName!.isNotEmpty;
+
+    if (name.isEmpty) {
+      setState(() => _nameError = 'Silakan isi nama pemesan terlebih dahulu.');
       return;
     }
 
-    if (_payment == PayMethod.qris && !_qrisProofConfirmed) {
-      _snack('Konfirmasi bukti bayar QRIS terlebih dahulu.', isError: true);
+    if (phone.isEmpty) {
+      setState(() => _phoneError = 'Silakan isi nomor WhatsApp terlebih dahulu.');
       return;
     }
+
+    if (needsTimeCheck && !_isJamDalamBukaValid(_time)) {
+      setState(() => _timeError = 'Jam harus dalam jam buka 09.00–20.00.');
+      return;
+    }
+
+    if (_payment == PayMethod.qris && !hasBukti) {
+      setState(
+        () => _qrisError =
+            'Silakan pilih file bukti pembayaran QRIS terlebih dahulu.',
+      );
+      return;
+    }
+
+    final lines = <(String, String)>[
+      for (final entry in items)
+        (
+          '${entry.item.name} ×${entry.qty}',
+          store.formatRp(entry.item.price * entry.qty),
+        ),
+    ];
+
+    final parsedPeople =
+        _orderType == OrderType.makanTempat ? (_people < 1 ? 1 : _people) : null;
+    final trimmedTable = _tableNo.trim();
+    final trimmedNote = _note.trim();
 
     final res = store.placeOrder(
       PlaceOrderParams(
@@ -188,12 +310,10 @@ class _CartPageState extends State<CartPage> {
         phone: phone,
         pickupAsap: _orderType == OrderType.bawaPulang ? _pickupAsap : false,
         pickupTime: _time,
-        people: _orderType == OrderType.makanTempat ? _people : null,
-        tableNo: _tableNo.trim(),
-        note: _note.trim(),
-        proof: _payment == PayMethod.qris && _qrisProofConfirmed
-            ? 'qris_confirmed'
-            : null,
+        people: parsedPeople,
+        tableNo: trimmedTable,
+        note: trimmedNote,
+        proof: _payment == PayMethod.qris ? _qrisProofFileName : null,
       ),
     );
 
@@ -203,84 +323,73 @@ class _CartPageState extends State<CartPage> {
     }
 
     final order = res.data!;
+    final isTakeaway = _orderType == OrderType.bawaPulang;
+    final timeDisplay = isTakeaway && _pickupAsap
+        ? 'Secepatnya (± ${store.settings.minDelay} menit)'
+        : (order.pickupTime.isNotEmpty ? order.pickupTime : '-');
+
+    final orderTableTrimmed = order.tableNo?.trim();
+    final orderNoteTrimmed = order.note?.trim();
+
+    final receipt = SubmittedCartReceipt(
+      orderNo: store.orderNo(order),
+      typeLabel: isTakeaway ? 'Bawa Pulang' : 'Makan di Tempat',
+      isTakeaway: isTakeaway,
+      customerName: order.name.trim(),
+      customerPhone: order.phone.trim(),
+      timeLabel: timeDisplay,
+      people: isTakeaway ? null : (order.people ?? parsedPeople ?? 1),
+      tableNo: isTakeaway
+          ? null
+          : ((orderTableTrimmed != null && orderTableTrimmed.isNotEmpty)
+              ? orderTableTrimmed
+              : trimmedTable),
+      kitchenNote: (orderNoteTrimmed != null && orderNoteTrimmed.isNotEmpty)
+          ? orderNoteTrimmed
+          : trimmedNote,
+      lines: lines,
+      total: order.total,
+      paymentMethodLabel: _payment == PayMethod.qris ? 'QRIS' : 'Kasir',
+      isQris: _payment == PayMethod.qris,
+    );
+
     _nameCtrl.clear();
     _phoneCtrl.clear();
     _timeCtrl.clear();
+    _peopleCtrl.text = '2';
     _tableCtrl.clear();
     _noteCtrl.clear();
+
     setState(() {
       _time = '';
+      _people = 2;
       _tableNo = '';
       _note = '';
-      _qrisProofConfirmed = false;
+      _qrisProofFileName = null;
+      _clearFieldErrors();
+      _receipt = receipt;
     });
-
-    showDialog<void>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: _cardSurface,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        title: Text(
-          'Pesanan #${store.orderNo(order)} Terkirim!',
-          style: const TextStyle(
-            fontFamily: 'Georgia',
-            fontWeight: FontWeight.w700,
-            color: _deepForest,
-          ),
-        ),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              'Pemesan: ${order.name} (${order.phone})',
-              style: const TextStyle(fontFamily: 'Georgia', fontSize: 13),
-            ),
-            const SizedBox(height: 4),
-            Text(
-              'Tipe: ${_orderType == OrderType.makanTempat ? 'Makan di Tempat' : 'Bawa Pulang'} · ${order.pickupTime}',
-              style: const TextStyle(fontFamily: 'Georgia', fontSize: 13),
-            ),
-            const SizedBox(height: 4),
-            Text(
-              'Pembayaran: ${_payment == PayMethod.qris ? 'QRIS' : 'Bayar di Kasir'}',
-              style: const TextStyle(fontFamily: 'Georgia', fontSize: 13),
-            ),
-            const SizedBox(height: 6),
-            Text(
-              'Total: ${store.formatRp(order.total)}',
-              style: const TextStyle(
-                fontFamily: 'Georgia',
-                fontSize: 15,
-                fontWeight: FontWeight.w700,
-                color: _warmTerracotta,
-              ),
-            ),
-          ],
-        ),
-        actions: [
-          FilledButton(
-            onPressed: () {
-              Navigator.of(ctx).pop();
-              Navigator.of(context).pop();
-            },
-            style: FilledButton.styleFrom(backgroundColor: _deepForest),
-            child: const Text(
-              'Selesai',
-              style: TextStyle(fontFamily: 'Georgia'),
-            ),
-          ),
-        ],
-      ),
-    );
   }
 
   @override
   Widget build(BuildContext context) {
     final store = context.watch<StoreProvider>();
+
+    if (_receipt != null) {
+      return KeranjangReceiptView(
+        store: store,
+        receipt: _receipt!,
+        onBrowseMenu: widget.onBrowseMenu,
+        onCheckOrderStatus: widget.onCheckOrderStatus,
+        onNotify: _snack,
+      );
+    }
+
     final items = store.cartItems;
     final quote = store.cartQuote;
     final settings = store.settings;
+    final hasBukti =
+        _qrisProofFileName != null && _qrisProofFileName!.isNotEmpty;
 
     return Scaffold(
       backgroundColor: _bgPaper,
@@ -304,7 +413,7 @@ class _CartPageState extends State<CartPage> {
               style: TextStyle(
                 fontFamily: 'Georgia',
                 fontSize: 11,
-                color: Color(0xFFC8DFD2),
+                color: Color(0xFFC2DDD0),
               ),
             ),
           ],
@@ -393,7 +502,6 @@ class _CartPageState extends State<CartPage> {
             )
           : Column(
               children: [
-                // Strip catatan dapur bernuansa hangat (bukan banner hijau penuh ala GoFood)
                 Container(
                   width: double.infinity,
                   padding:
@@ -426,12 +534,10 @@ class _CartPageState extends State<CartPage> {
                     ],
                   ),
                 ),
-
                 Expanded(
                   child: ListView(
                     padding: const EdgeInsets.fromLTRB(14, 14, 14, 24),
                     children: [
-                      // 1. Segmented bar tipe layanan (langsung kelihatan & bisa diklik)
                       if (settings.acceptTakeaway && settings.acceptDinein)
                         Container(
                           padding: const EdgeInsets.all(4),
@@ -447,9 +553,10 @@ class _CartPageState extends State<CartPage> {
                                   label: 'Makan di Tempat',
                                   icon: Icons.restaurant,
                                   selected: _orderType == OrderType.makanTempat,
-                                  onTap: () => setState(
-                                    () => _orderType = OrderType.makanTempat,
-                                  ),
+                                  onTap: () => setState(() {
+                                    _orderType = OrderType.makanTempat;
+                                    _timeError = null;
+                                  }),
                                 ),
                               ),
                               const SizedBox(width: 6),
@@ -458,18 +565,16 @@ class _CartPageState extends State<CartPage> {
                                   label: 'Bawa Pulang',
                                   icon: Icons.takeout_dining_outlined,
                                   selected: _orderType == OrderType.bawaPulang,
-                                  onTap: () => setState(
-                                    () => _orderType = OrderType.bawaPulang,
-                                  ),
+                                  onTap: () => setState(() {
+                                    _orderType = OrderType.bawaPulang;
+                                    _timeError = null;
+                                  }),
                                 ),
                               ),
                             ],
                           ),
                         ),
-
                       const SizedBox(height: 12),
-
-                      // 2. Card Daftar Item ala bon warung dengan tombol + menu di header
                       Container(
                         padding: const EdgeInsets.all(14),
                         decoration: BoxDecoration(
@@ -578,17 +683,16 @@ class _CartPageState extends State<CartPage> {
                                           mainAxisAlignment:
                                               MainAxisAlignment.spaceBetween,
                                           children: [
-                                            Text(
+                                            _buildPriceText(
                                               store.formatRp(
                                                 items[i].item.price *
                                                     items[i].qty,
                                               ),
-                                              style: const TextStyle(
-                                                fontFamily: 'Georgia',
-                                                fontSize: 13.5,
-                                                fontWeight: FontWeight.w700,
-                                                color: _warmTerracotta,
-                                              ),
+                                              fontSize: 14,
+                                              fontWeight: FontWeight.w800,
+                                              color: _warmTerracotta,
+                                              fontFamily: 'monospace',
+                                              letterSpacing: -0.2,
                                             ),
                                             Row(
                                               mainAxisSize: MainAxisSize.min,
@@ -645,10 +749,7 @@ class _CartPageState extends State<CartPage> {
                           ],
                         ),
                       ),
-
                       const SizedBox(height: 12),
-
-                      // 3. Detail Pemesan
                       Container(
                         padding: const EdgeInsets.all(16),
                         decoration: BoxDecoration(
@@ -681,7 +782,13 @@ class _CartPageState extends State<CartPage> {
                                 hint: 'Masukkan nama lengkap',
                                 icon: Icons.person_outline,
                               ),
+                              onChanged: (_) {
+                                if (_nameError != null) {
+                                  setState(() => _nameError = null);
+                                }
+                              },
                             ),
+                            _buildFieldError(_nameError),
                             const SizedBox(height: 12),
                             _fieldLabel('Nomor WhatsApp'),
                             TextField(
@@ -696,21 +803,37 @@ class _CartPageState extends State<CartPage> {
                                 hint: 'Contoh: 081229201970',
                                 icon: Icons.phone_outlined,
                               ),
+                              onChanged: (_) {
+                                if (_phoneError != null) {
+                                  setState(() => _phoneError = null);
+                                }
+                              },
                             ),
+                            _buildFieldError(_phoneError),
                             if (_orderType == OrderType.makanTempat) ...[
                               const SizedBox(height: 12),
                               Row(
+                                crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
                                   Expanded(
                                     child: Column(
                                       crossAxisAlignment:
                                           CrossAxisAlignment.start,
                                       children: [
-                                        _fieldLabel('Jam Datang'),
+                                        _fieldLabel('Jam Datang (09.00–20.00)'),
                                         TextField(
                                           controller: _timeCtrl,
-                                          onChanged: (v) =>
-                                              setState(() => _time = v),
+                                          onChanged: (v) {
+                                            setState(() {
+                                              _time = v;
+                                              if (_isJamDalamBukaValid(v)) {
+                                                _timeError = null;
+                                              } else {
+                                                _timeError =
+                                                    'Jam harus dalam jam buka 09.00–20.00.';
+                                              }
+                                            });
+                                          },
                                           style: const TextStyle(
                                             fontFamily: 'Georgia',
                                             fontSize: 13,
@@ -721,6 +844,7 @@ class _CartPageState extends State<CartPage> {
                                             icon: Icons.schedule,
                                           ),
                                         ),
+                                        _buildFieldError(_timeError),
                                       ],
                                     ),
                                   ),
@@ -777,16 +901,18 @@ class _CartPageState extends State<CartPage> {
                                   vertical: 6,
                                 ),
                                 decoration: BoxDecoration(
-                                  color: _bgPaper,
+                                  color: const Color(0xFFFAFBF9),
                                   borderRadius: BorderRadius.circular(12),
                                   border: Border.all(color: _borderWarm),
                                 ),
                                 child: SwitchListTile(
                                   contentPadding: EdgeInsets.zero,
                                   value: _pickupAsap,
-                                  activeColor: _deepForest,
-                                  onChanged: (v) =>
-                                      setState(() => _pickupAsap = v),
+                                  activeThumbColor: _deepForest,
+                                  onChanged: (v) => setState(() {
+                                    _pickupAsap = v;
+                                    if (v) _timeError = null;
+                                  }),
                                   title: Text(
                                     'Ambil secepatnya (~${settings.minDelay} menit)',
                                     style: const TextStyle(
@@ -799,11 +925,20 @@ class _CartPageState extends State<CartPage> {
                               ),
                               if (!_pickupAsap) ...[
                                 const SizedBox(height: 12),
-                                _fieldLabel('Jam Ambil (HH:MM)'),
+                                _fieldLabel('Jam Ambil (09.00–20.00)'),
                                 TextField(
                                   controller: _timeCtrl,
-                                  onChanged: (v) =>
-                                      setState(() => _time = v),
+                                  onChanged: (v) {
+                                    setState(() {
+                                      _time = v;
+                                      if (_isJamDalamBukaValid(v)) {
+                                        _timeError = null;
+                                      } else {
+                                        _timeError =
+                                            'Jam harus dalam jam buka 09.00–20.00.';
+                                      }
+                                    });
+                                  },
                                   style: const TextStyle(
                                     fontFamily: 'Georgia',
                                     fontSize: 13,
@@ -814,6 +949,7 @@ class _CartPageState extends State<CartPage> {
                                     icon: Icons.schedule,
                                   ),
                                 ),
+                                _buildFieldError(_timeError),
                               ],
                             ],
                             const SizedBox(height: 12),
@@ -834,10 +970,7 @@ class _CartPageState extends State<CartPage> {
                           ],
                         ),
                       ),
-
                       const SizedBox(height: 12),
-
-                      // 4. Rincian Pembayaran
                       Container(
                         padding: const EdgeInsets.all(14),
                         decoration: BoxDecoration(
@@ -858,14 +991,13 @@ class _CartPageState extends State<CartPage> {
                                     color: _inkMuted,
                                   ),
                                 ),
-                                Text(
+                                _buildPriceText(
                                   store.formatRp(quote.subtotal),
-                                  style: const TextStyle(
-                                    fontFamily: 'Georgia',
-                                    fontSize: 13,
-                                    fontWeight: FontWeight.w700,
-                                    color: _inkDark,
-                                  ),
+                                  fontSize: 13.5,
+                                  fontWeight: FontWeight.w800,
+                                  color: _inkDark,
+                                  fontFamily: 'monospace',
+                                  letterSpacing: -0.2,
                                 ),
                               ],
                             ),
@@ -883,14 +1015,13 @@ class _CartPageState extends State<CartPage> {
                                       color: _warmTerracotta,
                                     ),
                                   ),
-                                  Text(
+                                  _buildPriceText(
                                     '-${store.formatRp(quote.discount)}',
-                                    style: const TextStyle(
-                                      fontFamily: 'Georgia',
-                                      fontSize: 12,
-                                      fontWeight: FontWeight.w700,
-                                      color: _warmTerracotta,
-                                    ),
+                                    fontSize: 12.5,
+                                    fontWeight: FontWeight.w800,
+                                    color: _warmTerracotta,
+                                    fontFamily: 'monospace',
+                                    letterSpacing: -0.2,
                                   ),
                                 ],
                               ),
@@ -908,62 +1039,153 @@ class _CartPageState extends State<CartPage> {
                                     color: _deepForest,
                                   ),
                                 ),
-                                Text(
+                                _buildPriceText(
                                   store.formatRp(quote.total),
-                                  style: const TextStyle(
-                                    fontFamily: 'Georgia',
-                                    fontSize: 16,
-                                    fontWeight: FontWeight.w900,
-                                    color: _deepForest,
-                                  ),
+                                  fontSize: 16,
+                                  fontWeight: FontWeight.w900,
+                                  color: _deepForest,
+                                  fontFamily: 'monospace',
+                                  letterSpacing: -0.2,
                                 ),
                               ],
                             ),
                           ],
                         ),
                       ),
-
                       if (_payment == PayMethod.qris) ...[
                         const SizedBox(height: 12),
                         Container(
-                          padding: const EdgeInsets.all(14),
+                          padding: const EdgeInsets.all(16),
                           decoration: BoxDecoration(
                             color: _cardSurface,
                             borderRadius: BorderRadius.circular(16),
                             border: Border.all(color: _borderWarm),
                           ),
                           child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
+                              Row(
+                                mainAxisAlignment:
+                                    MainAxisAlignment.spaceBetween,
+                                children: [
+                                  const Text(
+                                    'Pembayaran QRIS',
+                                    style: TextStyle(
+                                      fontFamily: 'Georgia',
+                                      fontSize: 15,
+                                      fontWeight: FontWeight.w700,
+                                      color: _deepForest,
+                                    ),
+                                  ),
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 10,
+                                      vertical: 4,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: _creamTint,
+                                      borderRadius: BorderRadius.circular(8),
+                                    ),
+                                    child: _buildPriceText(
+                                      store.formatRp(quote.total),
+                                      fontSize: 12.5,
+                                      fontWeight: FontWeight.w800,
+                                      color: _deepForest,
+                                      fontFamily: 'monospace',
+                                      letterSpacing: -0.2,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 6),
+                              const Text(
+                                'Scan kode QR di bawah memakai e-wallet atau m-banking, lalu unggah bukti pembayaran.',
+                                style: TextStyle(
+                                  fontFamily: 'Georgia',
+                                  fontSize: 12,
+                                  color: _inkMuted,
+                                ),
+                              ),
+                              const SizedBox(height: 14),
                               ClipRRect(
                                 borderRadius: BorderRadius.circular(12),
-                                child: Image.asset(
-                                  settings.qris,
-                                  height: 180,
-                                  fit: BoxFit.contain,
-                                  errorBuilder: (_, __, ___) => const Padding(
-                                    padding: EdgeInsets.all(12),
-                                    child: Text(
-                                      'QRIS Waroeng SR',
-                                      style: TextStyle(fontFamily: 'Georgia'),
+                                child: Container(
+                                  width: double.infinity,
+                                  color: const Color(0xFFFAFBF9),
+                                  padding: const EdgeInsets.all(8),
+                                  child: Image.asset(
+                                    _kQrisAssetPath,
+                                    height: 240,
+                                    fit: BoxFit.contain,
+                                    errorBuilder: (_, __, ___) =>
+                                        const Padding(
+                                      padding: EdgeInsets.all(20),
+                                      child: Text(
+                                        'Gambar $_kQrisAssetPath tidak ditemukan',
+                                        textAlign: TextAlign.center,
+                                        style: TextStyle(
+                                          fontFamily: 'Georgia',
+                                          fontSize: 12,
+                                          color: _warmTerracotta,
+                                        ),
+                                      ),
                                     ),
                                   ),
                                 ),
                               ),
-                              CheckboxListTile(
-                                contentPadding: EdgeInsets.zero,
-                                value: _qrisProofConfirmed,
-                                activeColor: _deepForest,
-                                onChanged: (v) => setState(
-                                  () => _qrisProofConfirmed = v ?? false,
-                                ),
-                                title: const Text(
-                                  'Saya sudah membayar via QRIS & siap konfirmasi bukti bayar',
-                                  style: TextStyle(
-                                    fontFamily: 'Georgia',
-                                    fontSize: 12,
-                                  ),
+                              const SizedBox(height: 12),
+                              const Text(
+                                'Unggah bukti pembayaran (wajib)',
+                                style: TextStyle(
+                                  fontFamily: 'Georgia',
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w700,
+                                  color: _inkDark,
                                 ),
                               ),
+                              const SizedBox(height: 8),
+                              Row(
+                                children: [
+                                  FilledButton(
+                                    onPressed: _pickQrisProofFile,
+                                    style: FilledButton.styleFrom(
+                                      backgroundColor: _deepForest,
+                                      foregroundColor: Colors.white,
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 14,
+                                        vertical: 10,
+                                      ),
+                                      shape: RoundedRectangleBorder(
+                                        borderRadius: BorderRadius.circular(10),
+                                      ),
+                                    ),
+                                    child: const Text(
+                                      'Pilih File',
+                                      style: TextStyle(
+                                        fontFamily: 'Georgia',
+                                        fontSize: 12.5,
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 10),
+                                  Expanded(
+                                    child: Text(
+                                      hasBukti
+                                          ? _qrisProofFileName!
+                                          : 'Tidak ada file yang dipilih',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        fontFamily: 'Georgia',
+                                        fontSize: 12,
+                                        color: _inkMuted,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              _buildFieldError(_qrisError),
                             ],
                           ),
                         ),
@@ -971,8 +1193,6 @@ class _CartPageState extends State<CartPage> {
                     ],
                   ),
                 ),
-
-                // Bottom bar bergaya struk/kasir Waroeng SR
                 Container(
                   padding: const EdgeInsets.fromLTRB(14, 10, 14, 14),
                   decoration: const BoxDecoration(
@@ -993,7 +1213,8 @@ class _CartPageState extends State<CartPage> {
                                 title: 'Bayar Kasir',
                                 onTap: () => setState(() {
                                   _payment = PayMethod.kasir;
-                                  _qrisProofConfirmed = false;
+                                  _qrisProofFileName = null;
+                                  _qrisError = null;
                                 }),
                               ),
                             ),
@@ -1014,10 +1235,7 @@ class _CartPageState extends State<CartPage> {
                         SizedBox(
                           width: double.infinity,
                           child: FilledButton(
-                            onPressed: (_payment == PayMethod.qris &&
-                                    !_qrisProofConfirmed)
-                                ? null
-                                : () => _submitOrder(store),
+                            onPressed: () => _submitOrder(store),
                             style: FilledButton.styleFrom(
                               backgroundColor: _deepForest,
                               foregroundColor: Colors.white,
@@ -1032,24 +1250,21 @@ class _CartPageState extends State<CartPage> {
                             child: Row(
                               mainAxisAlignment: MainAxisAlignment.spaceBetween,
                               children: [
-                                Text(
-                                  (_payment == PayMethod.qris &&
-                                          !_qrisProofConfirmed)
-                                      ? 'Konfirmasi QRIS Dulu'
-                                      : 'Kirim Pesanan',
-                                  style: const TextStyle(
+                                const Text(
+                                  'Kirim Pesanan',
+                                  style: TextStyle(
                                     fontFamily: 'Georgia',
                                     fontSize: 14,
                                     fontWeight: FontWeight.w700,
                                   ),
                                 ),
-                                Text(
+                                _buildPriceText(
                                   store.formatRp(quote.total),
-                                  style: const TextStyle(
-                                    fontFamily: 'Georgia',
-                                    fontSize: 14.5,
-                                    fontWeight: FontWeight.w900,
-                                  ),
+                                  fontSize: 15,
+                                  fontWeight: FontWeight.w900,
+                                  color: Colors.white,
+                                  fontFamily: 'monospace',
+                                  letterSpacing: -0.2,
                                 ),
                               ],
                             ),
@@ -1118,7 +1333,7 @@ class _CartPageState extends State<CartPage> {
         width: 26,
         height: 26,
         decoration: BoxDecoration(
-          color: _bgPaper,
+          color: const Color(0xFFFAFBF9),
           borderRadius: BorderRadius.circular(7),
           border: Border.all(color: _borderWarm),
         ),
@@ -1139,7 +1354,7 @@ class _CartPageState extends State<CartPage> {
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
         decoration: BoxDecoration(
-          color: selected ? _creamTint : _bgPaper,
+          color: selected ? _creamTint : const Color(0xFFFAFBF9),
           borderRadius: BorderRadius.circular(12),
           border: Border.all(
             color: selected ? _deepForest : _borderWarm,

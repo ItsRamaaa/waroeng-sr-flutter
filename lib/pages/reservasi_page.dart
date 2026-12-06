@@ -1,17 +1,27 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import 'package:url_launcher/url_launcher.dart';
 import '../providers/store_provider.dart';
+import '../widgets/reservasi_receipt_view.dart';
 
 class ReservasiPage extends StatefulWidget {
   final VoidCallback? onCheckStatus;
+  final ValueChanged<SubmittedReservationData>? onReservationSubmitted;
 
-  const ReservasiPage({super.key, this.onCheckStatus});
+  const ReservasiPage({
+    super.key,
+    this.onCheckStatus,
+    this.onReservationSubmitted,
+  });
 
   @override
   State<ReservasiPage> createState() => _ReservasiPageState();
 }
 
 class _ReservasiPageState extends State<ReservasiPage> {
+  static const Color _deepForest = Color(0xFF14452F);
+  static const Color _accentRed = Color(0xFFD32F2F);
+
   final _nameCtrl = TextEditingController();
   final _phoneCtrl = TextEditingController();
   final _dateCtrl = TextEditingController();
@@ -19,7 +29,14 @@ class _ReservasiPageState extends State<ReservasiPage> {
   final _peopleCtrl = TextEditingController(text: '2');
   final _noteCtrl = TextEditingController();
 
-  String? _doneCode;
+  SubmittedReservationData? _submittedData;
+
+  // Error per field
+  String? _nameError;
+  String? _phoneError;
+  String? _dateError;
+  String? _timeError;
+  String? _peopleError;
 
   static const _quickPeople = [2, 4, 6, 8];
   static const _steps = [
@@ -39,6 +56,33 @@ class _ReservasiPageState extends State<ReservasiPage> {
     super.dispose();
   }
 
+  void _clearFieldErrors() {
+    _nameError = null;
+    _phoneError = null;
+    _dateError = null;
+    _timeError = null;
+    _peopleError = null;
+  }
+
+  bool _isJamDalamBuka(TimeOfDay t) {
+    final totalMinutes = t.hour * 60 + t.minute;
+    const minMinutes = 9 * 60; // 09.00
+    const maxMinutes = 20 * 60; // 20.00
+    return totalMinutes >= minMinutes && totalMinutes <= maxMinutes;
+  }
+
+  bool _isJamTextValid(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return false;
+    final match = RegExp(r'^(\d{1,2})[:.](\d{2})$').firstMatch(trimmed);
+    if (match == null) return false;
+    final hour = int.tryParse(match.group(1)!);
+    final minute = int.tryParse(match.group(2)!);
+    if (hour == null || minute == null) return false;
+    if (hour < 0 || hour > 23 || minute < 0 || minute > 59) return false;
+    return _isJamDalamBuka(TimeOfDay(hour: hour, minute: minute));
+  }
+
   String _wibToday() {
     final nowWib = DateTime.now().toUtc().add(const Duration(hours: 7));
     final mm = nowWib.month.toString().padLeft(2, '0');
@@ -48,6 +92,38 @@ class _ReservasiPageState extends State<ReservasiPage> {
 
   void _snack(String msg) {
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+  }
+
+  String _normalizeWaNumber(String rawWa) {
+    var digits = rawWa.replaceAll(RegExp(r'[^0-9]'), '');
+    if (digits.isEmpty) return '6281229201970';
+    if (digits.startsWith('0')) {
+      digits = '62${digits.substring(1)}';
+    } else if (!digits.startsWith('62')) {
+      digits = '62$digits';
+    }
+    return digits;
+  }
+
+  Future<void> _openWhatsApp(
+    String waNum, {
+    SubmittedReservationData? res,
+  }) async {
+    final cleanWa = _normalizeWaNumber(waNum);
+    final message = res != null
+        ? 'Halo Waroeng SR, saya sudah mengajukan reservasi #${res.code} atas nama ${res.name} (${res.date}, ${res.time}, ${res.people} orang).'
+        : 'Halo Waroeng SR, saya mau tanya soal reservasi meja.';
+    final uri = Uri.parse(
+      'https://wa.me/$cleanWa?text=${Uri.encodeComponent(message)}',
+    );
+
+    final launched = await launchUrl(
+      uri,
+      mode: LaunchMode.externalApplication,
+    );
+    if (!launched && mounted) {
+      _snack('Gagal membuka WhatsApp: $waNum');
+    }
   }
 
   Future<void> _pickDate() async {
@@ -65,12 +141,15 @@ class _ReservasiPageState extends State<ReservasiPage> {
     if (picked != null) {
       final mm = picked.month.toString().padLeft(2, '0');
       final dd = picked.day.toString().padLeft(2, '0');
-      setState(() => _dateCtrl.text = '${picked.year}-$mm-$dd');
+      setState(() {
+        _dateCtrl.text = '${picked.year}-$mm-$dd';
+        _dateError = null;
+      });
     }
   }
 
   Future<void> _pickTime() async {
-    final parts = _timeCtrl.text.trim().split(':');
+    final parts = _timeCtrl.text.trim().split(RegExp(r'[:.]'));
     final initHour = parts.isNotEmpty ? int.tryParse(parts[0]) ?? 12 : 12;
     final initMin = parts.length > 1 ? int.tryParse(parts[1]) ?? 0 : 0;
 
@@ -84,40 +163,98 @@ class _ReservasiPageState extends State<ReservasiPage> {
     if (picked != null) {
       final hh = picked.hour.toString().padLeft(2, '0');
       final min = picked.minute.toString().padLeft(2, '0');
-      setState(() => _timeCtrl.text = '$hh:$min');
+      setState(() {
+        _timeCtrl.text = '$hh:$min';
+        if (!_isJamDalamBuka(picked)) {
+          _timeError = 'Jam harus dalam jam buka 09.00–20.00.';
+        } else {
+          _timeError = null;
+        }
+      });
     }
   }
 
   void _submit() {
+    _clearFieldErrors();
+
     final name = _nameCtrl.text.trim();
     final phone = _phoneCtrl.text.trim();
     final date = _dateCtrl.text.trim();
     final time = _timeCtrl.text.trim();
     final people = int.tryParse(_peopleCtrl.text.trim()) ?? 0;
+    final note = _noteCtrl.text.trim();
 
-    if (name.isEmpty || phone.isEmpty || date.isEmpty || time.isEmpty) {
-      _snack('Lengkapi nama, WhatsApp, tanggal, dan waktu.');
+    if (name.isEmpty) {
+      setState(() => _nameError = 'Silakan isi nama terlebih dahulu.');
       return;
     }
+
+    if (phone.isEmpty) {
+      setState(() => _phoneError = 'Silakan isi nomor WhatsApp terlebih dahulu.');
+      return;
+    }
+
+    if (date.isEmpty) {
+      setState(() => _dateError = 'Silakan pilih tanggal terlebih dahulu.');
+      return;
+    }
+
+    if (time.isEmpty) {
+      setState(() => _timeError = 'Silakan pilih waktu terlebih dahulu.');
+      return;
+    }
+
+    if (!_isJamTextValid(time)) {
+      setState(() => _timeError = 'Jam harus dalam jam buka 09.00–20.00.');
+      return;
+    }
+
     if (people < 1) {
-      _snack('Jumlah orang minimal 1.');
+      setState(() => _peopleError = 'Jumlah orang minimal 1.');
       return;
     }
 
     final code =
         'RSV-${DateTime.now().millisecondsSinceEpoch.toString().substring(7)}';
 
+    final submitted = SubmittedReservationData(
+      code: code,
+      name: name,
+      phone: phone,
+      date: date,
+      time: time,
+      people: people,
+      note: note,
+    );
+
     setState(() {
-      _doneCode = code;
+      _submittedData = submitted;
       _nameCtrl.clear();
       _phoneCtrl.clear();
       _dateCtrl.clear();
       _timeCtrl.clear();
       _peopleCtrl.text = '2';
       _noteCtrl.clear();
+      _clearFieldErrors();
     });
 
-    _snack('Reservasi $code terkirim!');
+    widget.onReservationSubmitted?.call(submitted);
+  }
+
+  Widget _fieldError(String? error) {
+    if (error == null || error.isEmpty) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.only(top: 6),
+      child: Text(
+        error,
+        style: const TextStyle(
+          fontFamily: 'Georgia',
+          fontSize: 12,
+          fontWeight: FontWeight.w700,
+          color: _accentRed,
+        ),
+      ),
+    );
   }
 
   Widget _label(String text) {
@@ -129,7 +266,7 @@ class _ReservasiPageState extends State<ReservasiPage> {
           fontFamily: 'Georgia',
           fontSize: 13,
           fontWeight: FontWeight.w700,
-          color: Color(0xFF14452F),
+          color: _deepForest,
         ),
       ),
     );
@@ -159,7 +296,7 @@ class _ReservasiPageState extends State<ReservasiPage> {
       ),
       focusedBorder: OutlineInputBorder(
         borderRadius: BorderRadius.circular(14),
-        borderSide: const BorderSide(color: Color(0xFF14452F), width: 1.8),
+        borderSide: const BorderSide(color: _deepForest, width: 1.8),
       ),
     );
   }
@@ -181,7 +318,7 @@ class _ReservasiPageState extends State<ReservasiPage> {
       width: 32,
       height: 32,
       decoration: const BoxDecoration(
-        color: Color(0xFF14452F),
+        color: _deepForest,
         shape: BoxShape.circle,
       ),
       child: Center(
@@ -203,10 +340,19 @@ class _ReservasiPageState extends State<ReservasiPage> {
   @override
   Widget build(BuildContext context) {
     final store = context.watch<StoreProvider>();
-    final openHour = store.settings.openHour;
-    final closeHour = store.settings.closeHour;
     final waNum =
         store.settings.wa.isNotEmpty ? store.settings.wa : '0812-2920-1970';
+
+    if (_submittedData != null) {
+      final resData = _submittedData!;
+      return ReservasiReceiptView(
+        data: resData,
+        onCheckStatus: widget.onCheckStatus,
+        onOpenWhatsApp: () => _openWhatsApp(waNum, res: resData),
+        onBackToReservation: () => setState(() => _submittedData = null),
+      );
+    }
+
     final currentPeople = int.tryParse(_peopleCtrl.text.trim());
 
     return Container(
@@ -221,7 +367,7 @@ class _ReservasiPageState extends State<ReservasiPage> {
               gradient: const LinearGradient(
                 begin: Alignment.topLeft,
                 end: Alignment.bottomRight,
-                colors: [Color(0xFF14452F), Color(0xFF1F5C41)],
+                colors: [_deepForest, Color(0xFF1F5C41)],
               ),
             ),
             child: Column(
@@ -270,73 +416,7 @@ class _ReservasiPageState extends State<ReservasiPage> {
               ],
             ),
           ),
-
           const SizedBox(height: 16),
-
-          if (_doneCode != null) ...[
-            Container(
-              padding: const EdgeInsets.all(18),
-              decoration: BoxDecoration(
-                color: Colors.white,
-                borderRadius: BorderRadius.circular(22),
-                border: Border.all(color: const Color(0xFF2E7D32), width: 2),
-              ),
-              child: Column(
-                children: [
-                  const Text(
-                    'Reservasi terkirim. Simpan kode ini untuk cek status:',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                      fontFamily: 'Georgia',
-                      fontSize: 13,
-                      color: Color(0xFF4B6B5B),
-                    ),
-                  ),
-                  const SizedBox(height: 6),
-                  SelectableText(
-                    _doneCode!,
-                    style: const TextStyle(
-                      fontFamily: 'Georgia',
-                      fontSize: 28,
-                      fontWeight: FontWeight.w700,
-                      color: Color(0xFFD32F2F),
-                    ),
-                  ),
-                  const SizedBox(height: 4),
-                  const Text(
-                    'Status awal: Menunggu konfirmasi admin.',
-                    style: TextStyle(
-                      fontFamily: 'Georgia',
-                      fontSize: 12,
-                      color: Color(0xFF4B6B5B),
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  FilledButton(
-                    onPressed: () {
-                      if (widget.onCheckStatus != null) {
-                        widget.onCheckStatus!();
-                      } else {
-                        _snack('Kode reservasi $_doneCode: Menunggu konfirmasi.');
-                      }
-                    },
-                    style: FilledButton.styleFrom(
-                      backgroundColor: const Color(0xFF2E7D32),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                    ),
-                    child: const Text(
-                      'Cek Status Reservasi',
-                      style: TextStyle(fontFamily: 'Georgia'),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(height: 16),
-          ],
-
           _card(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -349,9 +429,12 @@ class _ReservasiPageState extends State<ReservasiPage> {
                     hint: 'Nama pemesan',
                     icon: Icons.person_outline,
                   ),
+                  onChanged: (_) {
+                    if (_nameError != null) setState(() => _nameError = null);
+                  },
                 ),
+                _fieldError(_nameError),
                 const SizedBox(height: 14),
-
                 _label('Nomor WhatsApp'),
                 TextField(
                   controller: _phoneCtrl,
@@ -361,10 +444,14 @@ class _ReservasiPageState extends State<ReservasiPage> {
                     hint: '08xx',
                     icon: Icons.phone_outlined,
                   ),
+                  onChanged: (_) {
+                    if (_phoneError != null) setState(() => _phoneError = null);
+                  },
                 ),
+                _fieldError(_phoneError),
                 const SizedBox(height: 14),
-
                 Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Expanded(
                       child: Column(
@@ -384,6 +471,7 @@ class _ReservasiPageState extends State<ReservasiPage> {
                               icon: Icons.calendar_today_outlined,
                             ),
                           ),
+                          _fieldError(_dateError),
                         ],
                       ),
                     ),
@@ -406,21 +494,22 @@ class _ReservasiPageState extends State<ReservasiPage> {
                               icon: Icons.access_time,
                             ),
                           ),
+                          _fieldError(_timeError),
                         ],
                       ),
                     ),
                   ],
                 ),
                 const SizedBox(height: 14),
-
                 _label('Jumlah Orang'),
                 TextField(
                   controller: _peopleCtrl,
                   keyboardType: TextInputType.number,
                   style: const TextStyle(fontFamily: 'Georgia', fontSize: 14),
-                  onChanged: (_) => setState(() {}),
+                  onChanged: (_) => setState(() => _peopleError = null),
                   decoration: _deco(icon: Icons.groups_2_outlined),
                 ),
+                _fieldError(_peopleError),
                 const SizedBox(height: 10),
                 Row(
                   children: [
@@ -433,8 +522,10 @@ class _ReservasiPageState extends State<ReservasiPage> {
                             final active = currentPeople == q;
                             return InkWell(
                               borderRadius: BorderRadius.circular(12),
-                              onTap: () =>
-                                  setState(() => _peopleCtrl.text = '$q'),
+                              onTap: () => setState(() {
+                                _peopleCtrl.text = '$q';
+                                _peopleError = null;
+                              }),
                               child: Container(
                                 padding: const EdgeInsets.symmetric(
                                   vertical: 9,
@@ -442,12 +533,12 @@ class _ReservasiPageState extends State<ReservasiPage> {
                                 alignment: Alignment.center,
                                 decoration: BoxDecoration(
                                   color: active
-                                      ? const Color(0xFF14452F)
+                                      ? _deepForest
                                       : const Color(0xFFF0F6F2),
                                   borderRadius: BorderRadius.circular(12),
                                   border: Border.all(
                                     color: active
-                                        ? const Color(0xFF14452F)
+                                        ? _deepForest
                                         : const Color(0xFFD2E2D8),
                                   ),
                                 ),
@@ -461,7 +552,7 @@ class _ReservasiPageState extends State<ReservasiPage> {
                                     fontWeight: FontWeight.w700,
                                     color: active
                                         ? Colors.white
-                                        : const Color(0xFF14452F),
+                                        : _deepForest,
                                   ),
                                 ),
                               ),
@@ -473,8 +564,7 @@ class _ReservasiPageState extends State<ReservasiPage> {
                   ],
                 ),
                 const SizedBox(height: 14),
-
-                _label('Catatan'),
+                _label('Catatan (opsional)'),
                 TextField(
                   controller: _noteCtrl,
                   maxLines: 3,
@@ -482,11 +572,10 @@ class _ReservasiPageState extends State<ReservasiPage> {
                   decoration: _deco(hint: 'Contoh: kursi bayi, area taman'),
                 ),
                 const SizedBox(height: 18),
-
                 FilledButton(
                   onPressed: _submit,
                   style: FilledButton.styleFrom(
-                    backgroundColor: const Color(0xFFD32F2F),
+                    backgroundColor: _accentRed,
                     foregroundColor: Colors.white,
                     padding: const EdgeInsets.symmetric(vertical: 15),
                     shape: RoundedRectangleBorder(
@@ -503,7 +592,6 @@ class _ReservasiPageState extends State<ReservasiPage> {
                   ),
                 ),
                 const SizedBox(height: 12),
-
                 Container(
                   padding: const EdgeInsets.symmetric(
                     horizontal: 14,
@@ -533,7 +621,7 @@ class _ReservasiPageState extends State<ReservasiPage> {
                           fontFamily: 'Georgia',
                           fontSize: 11,
                           fontWeight: FontWeight.w700,
-                          color: Color(0xFF14452F),
+                          color: _deepForest,
                         ),
                       ),
                     ],
@@ -542,9 +630,7 @@ class _ReservasiPageState extends State<ReservasiPage> {
               ],
             ),
           ),
-
           const SizedBox(height: 16),
-
           _card(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -555,7 +641,7 @@ class _ReservasiPageState extends State<ReservasiPage> {
                     fontFamily: 'Georgia',
                     fontSize: 22,
                     fontWeight: FontWeight.w700,
-                    color: Color(0xFF14452F),
+                    color: _deepForest,
                   ),
                 ),
                 const SizedBox(height: 14),
@@ -583,9 +669,7 @@ class _ReservasiPageState extends State<ReservasiPage> {
               ],
             ),
           ),
-
           const SizedBox(height: 16),
-
           _card(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -596,13 +680,13 @@ class _ReservasiPageState extends State<ReservasiPage> {
                     fontFamily: 'Georgia',
                     fontSize: 22,
                     fontWeight: FontWeight.w700,
-                    color: Color(0xFF14452F),
+                    color: _deepForest,
                   ),
                 ),
                 const SizedBox(height: 6),
-                Text(
-                  'Setiap hari $openHour–$closeHour WIB',
-                  style: const TextStyle(
+                const Text(
+                  'Setiap hari 09.00–20.00 WIB',
+                  style: TextStyle(
                     fontFamily: 'Georgia',
                     fontSize: 13.5,
                     color: Color(0xFF4B6B5B),
@@ -619,7 +703,7 @@ class _ReservasiPageState extends State<ReservasiPage> {
                 ),
                 const SizedBox(height: 14),
                 FilledButton.icon(
-                  onPressed: () => _snack('WhatsApp Waroeng SR: $waNum'),
+                  onPressed: () => _openWhatsApp(waNum),
                   style: FilledButton.styleFrom(
                     backgroundColor: const Color(0xFF2E7D32),
                     foregroundColor: Colors.white,
@@ -647,7 +731,7 @@ class _ReservasiPageState extends State<ReservasiPage> {
                     }
                   },
                   style: OutlinedButton.styleFrom(
-                    foregroundColor: const Color(0xFF14452F),
+                    foregroundColor: _deepForest,
                     padding: const EdgeInsets.symmetric(vertical: 13),
                     side: const BorderSide(color: Color(0xFFDCE6E0)),
                     shape: RoundedRectangleBorder(
@@ -665,9 +749,7 @@ class _ReservasiPageState extends State<ReservasiPage> {
               ],
             ),
           ),
-
           const SizedBox(height: 20),
-
           const Center(
             child: Text(
               'Waroeng SR · Jl. Raya Baturraden, Rempoah, Banyumas\n© 2015–2026 Waroeng SR Sedoeloer Rejeki',
