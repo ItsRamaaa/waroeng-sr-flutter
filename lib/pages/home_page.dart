@@ -6,6 +6,7 @@ import 'cart_page.dart';
 
 const String kHeroBannerAsset = 'assets/resto/resto-malam.jpeg';
 const String kCeritaRestoAsset = 'assets/resto/area-resto.jpeg';
+const int kHomeFeaturedLimit = 6;
 
 const Map<String, String> kMenuAssetById = {
   'm1': 'assets/menu/tengkleng-kambing.jpg',
@@ -49,16 +50,19 @@ const Map<String, String> kMenuAssetByKeyword = {
 
 class HomePage extends StatefulWidget {
   final ValueChanged<int>? onNavigateTab;
+  final VoidCallback? onCheckOrderStatus;
 
-  const HomePage({super.key, this.onNavigateTab});
+  const HomePage({
+    super.key,
+    this.onNavigateTab,
+    this.onCheckOrderStatus,
+  });
 
   @override
   State<HomePage> createState() => _HomePageState();
 }
 
 class _HomePageState extends State<HomePage> {
-  String _searchQuery = '';
-  String _sortMode = 'rekomendasi'; // rekomendasi | termurah | termahal | nama
   bool _onlyTimeRecommendations = false;
   String? _activeCartMenuId;
 
@@ -74,6 +78,7 @@ class _HomePageState extends State<HomePage> {
             Navigator.of(context).pop();
             widget.onNavigateTab?.call(2);
           },
+          onCheckOrderStatus: widget.onCheckOrderStatus,
         ),
       ),
     );
@@ -195,55 +200,67 @@ class _HomePageState extends State<HomePage> {
     return picked.take(6).toList();
   }
 
-  List<MenuItemModel> _sortedRegularMenu(
+  List<MenuItemModel> _featuredMenu(
     StoreProvider store,
     int hourWib,
     List<MenuItemModel> timeRecs,
   ) {
-    final q = _searchQuery.trim().toLowerCase();
     final recIds = timeRecs.map((e) => e.id).toSet();
 
     final items = store.menu.where((m) {
       if (!m.available) return false;
       if (_onlyTimeRecommendations && !recIds.contains(m.id)) return false;
-      if (q.isEmpty) return true;
-      return m.name.toLowerCase().contains(q) ||
-          m.category.toLowerCase().contains(q) ||
-          m.desc.toLowerCase().contains(q);
+      return true;
     }).toList();
 
     int priorityScore(MenuItemModel item) {
       final n = item.name.toLowerCase();
-      if (hourWib >= 6 && hourWib < 11) {
-        return n.contains('pisang goreng') ? 0 : (item.bestSeller ? 1 : 2);
-      }
-      if (hourWib >= 11 && hourWib < 14) {
-        return n.contains('tengkleng') ? 0 : (item.bestSeller ? 1 : 2);
-      }
-      if (hourWib >= 14 && hourWib < 17) {
-        return n.contains('mendoan') ? 0 : (item.bestSeller ? 1 : 2);
-      }
-      return n.contains('tongseng') ? 0 : (item.bestSeller ? 1 : 2);
+      if (item.bestSeller) return 0;
+      if (hourWib >= 6 && hourWib < 11 && n.contains('pisang goreng')) return 1;
+      if (hourWib >= 11 && hourWib < 14 && n.contains('tengkleng')) return 1;
+      if (hourWib >= 14 && hourWib < 17 && n.contains('mendoan')) return 1;
+      if ((hourWib < 6 || hourWib >= 17) && n.contains('tongseng')) return 1;
+      return 2;
     }
 
     items.sort((a, b) {
-      switch (_sortMode) {
-        case 'termurah':
-          return a.price.compareTo(b.price);
-        case 'termahal':
-          return b.price.compareTo(a.price);
-        case 'nama':
-          return a.name.toLowerCase().compareTo(b.name.toLowerCase());
-        case 'rekomendasi':
-        default:
-          final pa = priorityScore(a);
-          final pb = priorityScore(b);
-          if (pa != pb) return pa.compareTo(pb);
-          return a.name.toLowerCase().compareTo(b.name.toLowerCase());
-      }
+      final pa = priorityScore(a);
+      final pb = priorityScore(b);
+      if (pa != pb) return pa.compareTo(pb);
+      return a.name.toLowerCase().compareTo(b.name.toLowerCase());
     });
 
-    return items;
+    if (_onlyTimeRecommendations) {
+      return items.take(kHomeFeaturedLimit).toList();
+    }
+
+    final bestSellers = items.where((m) => m.bestSeller).toList();
+    final others = items.where((m) => !m.bestSeller).toList();
+    return [...bestSellers, ...others].take(kHomeFeaturedLimit).toList();
+  }
+
+  Widget _buildPriceText(
+    String formattedPrice, {
+    double fontSize = 14,
+    FontWeight fontWeight = FontWeight.w800,
+    Color color = const Color(0xFF14452F),
+    String? fontFamily,
+    double letterSpacing = 0.2,
+    int maxLines = 1,
+  }) {
+    return Text(
+      formattedPrice,
+      maxLines: maxLines,
+      overflow: TextOverflow.ellipsis,
+      style: TextStyle(
+        fontFamily: fontFamily,
+        fontSize: fontSize,
+        fontWeight: fontWeight,
+        color: color,
+        letterSpacing: letterSpacing,
+        fontFeatures: const [FontFeature.tabularFigures()],
+      ),
+    );
   }
 
   Widget _buildPhoto(
@@ -359,15 +376,13 @@ class _HomePageState extends State<HomePage> {
                           color: Colors.white,
                         ),
                       ),
-                      Text(
+                      _buildPriceText(
                         'Total ${store.formatRp(store.cartQuote.total)}',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          fontFamily: 'Georgia',
-                          fontSize: 11,
-                          color: Color(0xFFC2DDD0),
-                        ),
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w700,
+                        color: const Color(0xFFC2DDD0),
+                        fontFamily: 'monospace',
+                        letterSpacing: -0.1,
                       ),
                     ],
                   ),
@@ -484,16 +499,13 @@ class _HomePageState extends State<HomePage> {
                   Row(
                     children: [
                       Expanded(
-                        child: Text(
+                        child: _buildPriceText(
                           store.formatRp(item.price),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            fontFamily: 'Georgia',
-                            fontSize: 13.5,
-                            fontWeight: FontWeight.w700,
-                            color: Color(0xFFD32F2F),
-                          ),
+                          fontSize: 14,
+                          fontWeight: FontWeight.w800,
+                          color: const Color(0xFFD32F2F),
+                          fontFamily: 'monospace',
+                          letterSpacing: -0.2,
                         ),
                       ),
                       const SizedBox(width: 4),
@@ -682,14 +694,13 @@ class _HomePageState extends State<HomePage> {
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    Text(
+                    _buildPriceText(
                       store.formatRp(item.price),
-                      style: const TextStyle(
-                        fontFamily: 'Georgia',
-                        fontSize: 15,
-                        fontWeight: FontWeight.w700,
-                        color: Color(0xFF14452F),
-                      ),
+                      fontSize: 15.5,
+                      fontWeight: FontWeight.w800,
+                      color: const Color(0xFF14452F),
+                      fontFamily: 'monospace',
+                      letterSpacing: -0.2,
                     ),
                     if (qty <= 0)
                       FilledButton(
@@ -797,7 +808,7 @@ class _HomePageState extends State<HomePage> {
     final nowWib = DateTime.now().toUtc().add(const Duration(hours: 7));
     final period = _periodLabelAndRange(nowWib.hour);
     final flashItems = _timeRecommendations(store, nowWib.hour);
-    final regularItems = _sortedRegularMenu(store, nowWib.hour, flashItems);
+    final featuredItems = _featuredMenu(store, nowWib.hour, flashItems);
 
     return Container(
       color: const Color(0xFFF6F7F4),
@@ -807,7 +818,6 @@ class _HomePageState extends State<HomePage> {
             padding:
                 EdgeInsets.only(bottom: store.cartItems.isNotEmpty ? 76 : 28),
             children: [
-              // 1. Full banner: foto resto malam memenuhi seluruh area banner
               SizedBox(
                 width: double.infinity,
                 height: 240,
@@ -876,85 +886,6 @@ class _HomePageState extends State<HomePage> {
                 ),
               ),
 
-              // Search bar & sorting ala katalog makanan
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 14, 16, 0),
-                child: Column(
-                  children: [
-                    TextField(
-                      onChanged: (val) => setState(() => _searchQuery = val),
-                      style: const TextStyle(
-                        fontFamily: 'Georgia',
-                        fontSize: 13.5,
-                        color: Color(0xFF142D21),
-                      ),
-                      decoration: InputDecoration(
-                        hintText: 'Mau maem apa hari ini, Dulur?',
-                        hintStyle: const TextStyle(
-                          fontFamily: 'Georgia',
-                          fontSize: 12.5,
-                          color: Color(0xFF6B8578),
-                        ),
-                        prefixIcon: const Icon(
-                          Icons.search,
-                          color: Color(0xFF14452F),
-                        ),
-                        filled: true,
-                        fillColor: Colors.white,
-                        contentPadding: const EdgeInsets.symmetric(
-                          horizontal: 14,
-                          vertical: 10,
-                        ),
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(14),
-                          borderSide: const BorderSide(color: Color(0xFFE2EBE5)),
-                        ),
-                        enabledBorder: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(14),
-                          borderSide: const BorderSide(color: Color(0xFFE2EBE5)),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 10),
-                    SingleChildScrollView(
-                      scrollDirection: Axis.horizontal,
-                      child: Row(
-                        children: [
-                          for (final opt in [
-                            ('rekomendasi', 'Rekomendasi'),
-                            ('termurah', 'Harga Terendah'),
-                            ('termahal', 'Harga Tertinggi'),
-                            ('nama', 'A–Z'),
-                          ]) ...[
-                            ChoiceChip(
-                              label: Text(
-                                opt.$2,
-                                style: TextStyle(
-                                  fontFamily: 'Georgia',
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w700,
-                                  color: _sortMode == opt.$1
-                                      ? Colors.white
-                                      : const Color(0xFF14452F),
-                                ),
-                              ),
-                              selected: _sortMode == opt.$1,
-                              selectedColor: const Color(0xFF14452F),
-                              backgroundColor: Colors.white,
-                              side: const BorderSide(color: Color(0xFFDCE6E0)),
-                              onSelected: (_) =>
-                                  setState(() => _sortMode = opt.$1),
-                            ),
-                            const SizedBox(width: 8),
-                          ],
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-
-              // 2. Banner / Card Rekomendasi waktu (hilang saat filter "Lihat semua" aktif)
               if (!_onlyTimeRecommendations) ...[
                 const SizedBox(height: 20),
                 Container(
@@ -1065,7 +996,6 @@ class _HomePageState extends State<HomePage> {
 
               const SizedBox(height: 24),
 
-              // 3. Daftar menu (saat "Lihat semua" aktif, tampil hanya filter rekomendasi waktu)
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 16),
                 child: Column(
@@ -1077,7 +1007,7 @@ class _HomePageState extends State<HomePage> {
                         Text(
                           _onlyTimeRecommendations
                               ? period.$1.toUpperCase()
-                              : 'DAFTAR MENU',
+                              : 'BEST SELLER & PILIHAN',
                           style: const TextStyle(
                             fontFamily: 'Georgia',
                             fontSize: 11,
@@ -1092,7 +1022,7 @@ class _HomePageState extends State<HomePage> {
                               () => _onlyTimeRecommendations = false,
                             ),
                             child: const Text(
-                              'Balik ke menu awal',
+                              'Balik ke pilihan awal',
                               style: TextStyle(
                                 fontFamily: 'Georgia',
                                 fontSize: 11.5,
@@ -1108,7 +1038,7 @@ class _HomePageState extends State<HomePage> {
                     Text(
                       _onlyTimeRecommendations
                           ? period.$1
-                          : 'Semua Menu Pilihan',
+                          : 'Menu Favorit Waroeng SR',
                       style: const TextStyle(
                         fontFamily: 'Georgia',
                         fontSize: 22,
@@ -1130,7 +1060,7 @@ class _HomePageState extends State<HomePage> {
                           border: Border.all(color: const Color(0xFFFFCC80)),
                         ),
                         child: Text(
-                          'Menampilkan ${regularItems.length} menu pilihan ${period.$1}.',
+                          'Menampilkan ${featuredItems.length} menu pilihan ${period.$1}.',
                           style: const TextStyle(
                             fontFamily: 'Georgia',
                             fontSize: 12,
@@ -1140,7 +1070,7 @@ class _HomePageState extends State<HomePage> {
                       ),
                     ],
                     const SizedBox(height: 12),
-                    if (regularItems.isEmpty)
+                    if (featuredItems.isEmpty)
                       Container(
                         width: double.infinity,
                         padding: const EdgeInsets.all(20),
@@ -1150,7 +1080,7 @@ class _HomePageState extends State<HomePage> {
                           border: Border.all(color: const Color(0xFFE2EBE5)),
                         ),
                         child: const Text(
-                          'Menu tidak ditemukan untuk kata kunci tersebut.',
+                          'Menu tidak tersedia saat ini.',
                           style: TextStyle(
                             fontFamily: 'Georgia',
                             fontSize: 13,
@@ -1158,19 +1088,47 @@ class _HomePageState extends State<HomePage> {
                           ),
                         ),
                       )
-                    else
-                      for (var i = 0; i < regularItems.length; i++) ...[
-                        _buildRegularListTile(context, store, regularItems[i]),
-                        if (i < regularItems.length - 1)
+                    else ...[
+                      for (var i = 0; i < featuredItems.length; i++) ...[
+                        _buildRegularListTile(context, store, featuredItems[i]),
+                        if (i < featuredItems.length - 1)
                           const SizedBox(height: 10),
                       ],
+                      if (!_onlyTimeRecommendations &&
+                          store.menu.where((m) => m.available).length >
+                              featuredItems.length) ...[
+                        const SizedBox(height: 12),
+                        SizedBox(
+                          width: double.infinity,
+                          child: OutlinedButton(
+                            onPressed: () => widget.onNavigateTab?.call(1),
+                            style: OutlinedButton.styleFrom(
+                              backgroundColor: Colors.white,
+                              foregroundColor: const Color(0xFF14452F),
+                              padding: const EdgeInsets.symmetric(vertical: 12),
+                              side: const BorderSide(color: Color(0xFFDCE6E0)),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(14),
+                              ),
+                            ),
+                            child: const Text(
+                              'Lihat Semua Menu',
+                              style: TextStyle(
+                                fontFamily: 'Georgia',
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
                   ],
                 ),
               ),
 
               const SizedBox(height: 28),
 
-              // 4. Dipertahankan di home page: Cerita Kami saja
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 16),
                 child: Container(
